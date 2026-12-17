@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Fireworks vs Doom</title>
+<meta name="claude:search" content="Typing game where you launch 3D fireworks at Doom and his minions by typing word prompts. Features synthesized sound effects, spoken voice lines, a 3D night sky, a countdown timer with freeze, and 100 levels. Dark, neon, cinematic look.">
+<style>
+  :root { color-scheme: dark; --ink: #e9eefc; --dim: #8a93b8; --hp: #ff4d6d; --time: #5ef2c7; --boss: #b26bff; }
+  html, body { height: 100%; margin: 0; background: #03030a; color: var(--ink); font-family: "Trebuchet MS", system-ui, sans-serif; overflow: hidden; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #hud { position: fixed; top: 0; left: 0; right: 0; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; padding: calc(12px + env(safe-area-inset-top, 0px)) 16px 0; pointer-events: none; }
+  .stat { font-size: 13px; letter-spacing: .04em; color: var(--dim); }
+  .stat b { display: block; font-size: 22px; color: var(--ink); font-variant-numeric: tabular-nums; }
+  .bar { height: 8px; background: #1a1d33; border-radius: 4px; overflow: hidden; margin-top: 6px; }
+  .bar i { display: block; height: 100%; width: 100%; transition: width .2s; }
+  #hpBar i { background: var(--hp); }
+  #bossBar i { background: var(--boss); }
+  #timeText.frozen { color: var(--time); }
+  #prompt { position: fixed; left: 50%; bottom: 120px; transform: translateX(-50%); font-size: clamp(22px, 5vw, 38px); font-weight: 700; text-shadow: 0 0 18px #ff8a3d; text-align: center; pointer-events: none; min-height: 1.4em; }
+  #input { position: fixed; left: 50%; bottom: calc(40px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); width: min(560px, 92vw); font-size: 20px; padding: 14px 16px; background: rgba(10,12,28,.85); color: var(--ink); border: 1px solid #3b4170; border-radius: 10px; outline: none; }
+  #input:focus { border-color: #ff8a3d; box-shadow: 0 0 0 3px rgba(255,138,61,.25); }
+  #overlay { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(3,3,10,.75); z-index: 5; padding: 24px; }
+  #overlay.hidden { display: none; }
+  .card { max-width: 520px; text-align: center; line-height: 1.5; }
+  .card h1 { font-size: clamp(30px, 7vw, 52px); margin: 0 0 8px; letter-spacing: .02em; }
+  .card p { color: var(--dim); margin: 10px 0; }
+  button { font: inherit; font-size: 18px; padding: 12px 28px; border-radius: 10px; border: 0; background: #ff8a3d; color: #120a05; cursor: pointer; }
+  button:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+  #flash { position: fixed; inset: 0; background: #fff; opacity: 0; pointer-events: none; transition: opacity .25s; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="flash"></div>
+
+<div id="hud">
+  <div class="stat">Health<b id="hpText">100</b><div class="bar" id="hpBar"><i></i></div></div>
+  <div class="stat">Time left<b id="timeText">--:--</b><div class="stat" id="freezeText" style="font-size:12px"></div></div>
+  <div class="stat">Doom HP<b id="bossText">100%</b><div class="bar" id="bossBar"><i></i></div>
+    <div style="margin-top:6px">Level <span id="lvl">1</span> / 100 &nbsp; Combo <span id="combo">0</span></div></div>
+</div>
+
+<div id="prompt"></div>
+<input id="input" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Type the word, then press Enter" disabled>
+
+<div id="overlay">
+  <div class="card">
+    <h1>Fireworks vs Doom</h1>
+    <p>Type the word shown above and press <b>Enter</b> to launch a firework at Doom and his minions. A wrong word backfires and costs health.</p>
+    <p>Type <b>freeze</b> when 5 minutes or less remain. The clock stops for 2 minutes, then gains 5 minutes.</p>
+    <p>Sound effects and voice lines play as you go. Turn your volume up.</p>
+    <button id="start">Start</button>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(() => {
+  // ---- Settings (placeholder content: swap in lines you have the rights to use) ----
+  const TOTAL_MINUTES = 149;                  // 2h 29m
+  const WORDS = ["sentinel","portal","thunder","shield","multiverse","rocket","comet","starlight",
+                 "reactor","nebula","gamma","hammer","timeline","phantom","ember","citadel",
+                 "orbit","quantum","sparks","valiant","meteor","armor","vortex","beacon"];
+  const TAUNTS = ["Your fireworks are weak.", "Doom does not burn.", "Type faster, hero.", "Pathetic."];
+  const CHEER  = ["Direct hit!", "Boom!", "Keep going!", "Nice shot!"];
+
+  // ---- Renderer / scene ----
+  const canvas = document.getElementById("c");
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  const scene = new THREE.Scene();
+  scene.fog = new THREE.FogExp2(0x03030a, 0.012);
+  const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 600);
+  camera.position.set(0, 4, 32);
+
+  function resize() {
+    renderer.setSize(innerWidth, innerHeight, false);
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+  }
+  addEventListener("resize", resize); resize();
+
+  // Starfield
+  const starPos = new Float32Array(3000 * 3);
+  for (let i = 0; i < starPos.length; i++) starPos[i] = (Math.random() - 0.5) * 400;
+  const stars = new THREE.Points(
+    new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(starPos, 3)),
+    new THREE.PointsMaterial({ color: 0xbfd4ff, size: 0.4, transparent: true, opacity: 0.8 })
+  );
+  scene.add(stars);
+
+  // Doom boss
+  const boss = new THREE.Mesh(
+    new THREE.IcosahedronGeometry(4, 2),
+    new THREE.MeshStandardMaterial({ color: 0x3a0f5c, emissive: 0x6a1bb0, emissiveIntensity: 0.6, flatShading: true })
+  );
+  boss.position.set(0, 6, -55);
+  scene.add(boss);
+  const bossLight = new THREE.PointLight(0xb26bff, 2, 120);
+  bossLight.position.copy(boss.position);
+  scene.add(bossLight);
+  scene.add(new THREE.AmbientLight(0x304070, 0.6));
+
+  // ---- Audio (synthesized, no external files) ----
+  let ac = null;
+  function audio() {
+    if (!ac) ac = new (window.AudioContext || window.webkitAudioContext)();
+    return ac;
+  }
+  function noiseBuffer(sec) {
+    const a = audio();
+    const buf = a.createBuffer(1, Math.floor(a.sampleRate * sec), a.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    return buf;
+  }
+  function boom(power = 1) {
+    const a = audio(), t = a.currentTime, dur = 1.4 * power;
+    const src = a.createBufferSource(); src.buffer = noiseBuffer(dur);
+    const lp = a.createBiquadFilter(); lp.type = "lowpass";
+    lp.frequency.setValueAtTime(1200, t); lp.frequency.exponentialRampToValueAtTime(60, t + dur);
+    const g = a.createGain(); g.gain.setValueAtTime(0.9, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    src.connect(lp).connect(g).connect(a.destination); src.start(t);
+  }
+  function whistle() {
+    const a = audio(), t = a.currentTime;
+    const o = a.createOscillator(), g = a.createGain();
+    o.type = "sine"; o.frequency.setValueAtTime(500, t); o.frequency.exponentialRampToValueAtTime(2200, t + 0.6);
+    g.gain.setValueAtTime(0.08, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.7);
+    o.connect(g).connect(a.destination); o.start(t); o.stop(t + 0.7);
+  }
+  function thud() {
+    const a = audio(), t = a.currentTime;
+    const o = a.createOscillator(), g = a.createGain();
+    o.type = "sawtooth"; o.frequency.setValueAtTime(110, t); o.frequency.exponentialRampToValueAtTime(30, t + 0.5);
+    g.gain.setValueAtTime(0.25, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.5);
+    o.connect(g).connect(a.destination); o.start(t); o.stop(t + 0.5);
+  }
+  function say(text, pitch = 0.6) {
+    if (!("speechSynthesis" in window)) return;
+    const u = new SpeechSynthesisUtterance(text);
+    u.rate = 1.05; u.pitch = pitch; u.volume = 1;
+    speechSynthesis.speak(u);
+  }
+  function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
+
+  // ---- Fireworks ----
+  const rockets = [], bursts = [];
+  const PALETTE = [0xff5577, 0xffcc33, 0x44ddff, 0x88ff66, 0xff8833, 0xcc66ff, 0xffffff];
+
+  function launchRocket(target, onHit) {
+    const color = pick(PALETTE);
+    const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.2, 8, 8), new THREE.MeshBasicMaterial({ color }));
+    const start = new THREE.Vector3((Math.random() - 0.5) * 16, -12, 22);
+    mesh.position.copy(start);
+    scene.add(mesh);
+    rockets.push({ mesh, start, end: target.clone(), t: 0, color, onHit });
+    whistle();
+  }
+
+  function burst(pos, color, count = 140, style = pick(["sphere", "ring", "willow"])) {
+    const posArr = new Float32Array(count * 3), vel = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      posArr[i * 3] = pos.x; posArr[i * 3 + 1] = pos.y; posArr[i * 3 + 2] = pos.z;
+      let dx, dy, dz;
+      if (style === "ring") {
+        const a = (i / count) * Math.PI * 2; dx = Math.cos(a) * 9; dy = 0; dz = Math.sin(a) * 9;
+      } else {
+        const u = Math.random() * 2 - 1, th = Math.random() * Math.PI * 2, s = Math.sqrt(1 - u * u);
+        const sp = style === "willow" ? 4 + Math.random() * 3 : 6 + Math.random() * 6;
+        dx = s * Math.cos(th) * sp; dy = u * sp; dz = s * Math.sin(th) * sp;
+      }
+      vel[i * 3] = dx; vel[i * 3 + 1] = dy; vel[i * 3 + 2] = dz;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(posArr, 3));
+    const mat = new THREE.PointsMaterial({ color, size: 0.6, transparent: true, opacity: 1,
+      depthWrite: false, blending: THREE.AdditiveBlending });
+    const pts = new THREE.Points(geo, mat);
+    scene.add(pts);
+    bursts.push({ pts, geo, mat, vel, life: 0, max: style === "willow" ? 2.6 : 1.8 });
+  }
+
+  // ---- Game state ----
+  let started = false, over = false;
+  let hp = 100, timeLeft = TOTAL_MINUTES * 60, freezeLeft = 0, freezeReady = true;
+  let level = 1, correct = 0, combo = 0, bossHp = 100, maxBossHp = 100;
+  let prompt = "", enemies = [], spawnTimer = 0, bossTimer = 0;
+  let shake = 0;
+
+  function spawnEnemy() {
+    const mesh = new THREE.Mesh(
+      new THREE.OctahedronGeometry(1.6),
+      new THREE.MeshStandardMaterial({ color: 0x1b5e3a, emissive: 0x22ff88, emissiveIntensity: 0.7, flatShading: true })
+    );
+    mesh.position.set((Math.random() - 0.5) * 40, 2 + Math.random() * 14, -28 - Math.random() * 18);
+    scene.add(mesh);
+    enemies.push({ mesh, hp: 1 + Math.floor(level / 20) });
+  }
+
+  function newPrompt() {
+    prompt = pick(WORDS);
+    document.getElementById("prompt").textContent = prompt;
+  }
+
+  function fmt(sec) {
+    sec = Math.max(0, Math.ceil(sec));
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+    const pad = n => String(n).padStart(2, "0");
+    return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+  }
+
+  function updateHud() {
+    document.getElementById("hpText").textContent = Math.max(0, Math.round(hp));
+    document.querySelector("#hpBar i").style.width = Math.max(0, hp) + "%";
+    document.getElementById("bossText").textContent = Math.max(0, Math.round(bossHp / maxBossHp * 100)) + "%";
+    document.querySelector("#bossBar i").style.width = Math.max(0, bossHp / maxBossHp * 100) + "%";
+    document.getElementById("lvl").textContent = level;
+    document.getElementById("combo").textContent = combo;
+    const tEl = document.getElementById("timeText");
+    tEl.textContent = fmt(timeLeft);
+    tEl.classList.toggle("frozen", freezeLeft > 0);
+    document.getElementById("freezeText").textContent =
+      freezeLeft > 0 ? `Frozen: ${Math.ceil(freezeLeft)}s, then +5:00` : (freezeReady && timeLeft <= 300 ? "Type freeze to pause" : "");
+  }
+
+  function endGame(win) {
+    over = true;
+    const input = document.getElementById("input");
+    input.disabled = true;
+    const msg = win ? "Doom is defeated! Fireworks win." : "Game over. Doom's forces overwhelmed you.";
+    say(win ? "Doom has fallen." : "Game over.");
+    document.getElementById("prompt").textContent = msg;
+  }
+
+  function hitTarget() {
+    // Pick the nearest enemy, or Doom himself when none remain
+    let target = null;
+    if (enemies.length) {
+      target = enemies[Math.floor(Math.random() * enemies.length)];
+      launchRocket(target.mesh.position, () => {
+        target.hp -= 1;
+        burst(target.mesh.position, pick(PALETTE), target.hp <= 0 ? 200 : 110);
+        boom(target.hp <= 0 ? 1.2 : 0.8);
+        if (target.hp <= 0) {
+          scene.remove(target.mesh);
+          enemies = enemies.filter(e => e !== target);
+        }
+      });
+    } else {
+      launchRocket(boss.position, () => {
+        bossHp -= 1;
+        burst(boss.position, pick(PALETTE), 220, "willow");
+        boom(1.5);
+        shake = 0.8;
+        document.getElementById("flash").style.opacity = 0.35;
+        setTimeout(() => document.getElementById("flash").style.opacity = 0, 120);
+        if (bossHp <= 0) endGame(true);
+      });
+    }
+  }
+
+  function submit() {
+    if (!started || over) return;
+    const input = document.getElementById("input");
+    const val = input.value.trim().toLowerCase();
+    input.value = "";
+    if (!val) return;
+
+    if (val === "freeze") { tryFreeze(); return; }
+
+    if (val === prompt) {
+      correct++; combo++;
+      // Bonus seconds only in the last 5 minutes, random 1-5
+      if (timeLeft <= 300 && freezeLeft <= 0) timeLeft += 1 + Math.floor(Math.random() * 5);
+      if (correct % 10 === 0 && level < 100) level++;
+      say(pick(CHEER), 1.0);
+      hitTarget();
+      newPrompt();
+    } else {
+      hp -= 10;
+      combo = 0;
+      thud();
+      shake = 0.5;
+      say(pick(TAUNTS), 0.4);
+      if (hp <= 0) endGame(false);
+    }
+    updateHud();
+  }
+
+  function tryFreeze() {
+    if (timeLeft > 300) { say("Not yet. Freeze unlocks at five minutes."); return; }
+    if (freezeLeft > 0 || !freezeReady) return;
+    freezeLeft = 120;
+    freezeReady = false;
+    say("Time freeze activated.", 1.1);
+  }
+
+  // ---- Input / start ----
+  const input = document.getElementById("input");
+  input.addEventListener("keydown", e => { if (e.key === "Enter") submit(); });
+  document.getElementById("start").addEventListener("click", () => {
+    audio().resume();
+    document.getElementById("overlay").classList.add("hidden");
+    started = true;
+    input.disabled = false;
+    input.focus();
+    newPrompt();
+    spawnEnemy();
+    updateHud();
+  });
+
+  // ---- Loop ----
+  const clock = new THREE.Clock();
+  function animate() {
+    requestAnimationFrame(animate);
+    const dt = Math.min(clock.getDelta(), 0.05);
+
+    if (started && !over) {
+      // Timer and freeze
+      if (freezeLeft > 0) {
+        freezeLeft -= dt;
+        if (freezeLeft <= 0) { freezeLeft = 0; timeLeft += 300; say("Five minutes added."); }
+      } else {
+        timeLeft -= dt;
+        if (timeLeft <= 0) { timeLeft = 0; endGame(false); }
+      }
+
+      // Spawns and boss attacks
+      spawnTimer += dt;
+      const cap = 3 + Math.floor(level / 5);
+      if (spawnTimer > 6 && enemies.length < cap) { spawnTimer = 0; spawnEnemy(); }
+      bossTimer += dt;
+      if (bossTimer > 10) {
+        bossTimer = 0;
+        hp -= 5; shake = 0.4; thud();
+        say(pick(TAUNTS), 0.4);
+        if (hp <= 0) endGame(false);
+      }
+      if (!prompt) newPrompt();
+      updateHud();
+    }
+
+    // Motion
+    const t = clock.elapsedTime;
+    boss.rotation.y += dt * 0.25; boss.rotation.x += dt * 0.1;
+    enemies.forEach((e, i) => {
+      e.mesh.rotation.y += dt * 1.2;
+      e.mesh.position.y += Math.sin(t * 1.4 + i) * dt * 0.6;
+    });
+    stars.rotation.y += dt * 0.005;
+    camera.position.x = Math.sin(t * 0.15) * 3;
+    camera.position.y = 4 + Math.sin(t * 0.22) * 1.2;
+    if (shake > 0) {
+      camera.position.x += (Math.random() - 0.5) * shake;
+      camera.position.y += (Math.random() - 0.5) * shake;
+      shake = Math.max(0, shake - dt * 2);
+    }
+    camera.lookAt(0, 4, -40);
+
+    // Rockets
+    for (let i = rockets.length - 1; i >= 0; i--) {
+      const r = rockets[i];
+      r.t += dt / 0.9;
+      r.mesh.position.lerpVectors(r.start, r.end, Math.min(r.t, 1));
+      if (r.t >= 1) {
+        scene.remove(r.mesh); r.mesh.geometry.dispose(); r.mesh.material.dispose();
+        rockets.splice(i, 1);
+        r.onHit();
+      }
+    }
+
+    // Bursts
+    for (let i = bursts.length - 1; i >= 0; i--) {
+      const b = bursts[i];
+      b.life += dt;
+      const arr = b.geo.attributes.position.array;
+      for (let j = 0; j < arr.length; j++) {
+        arr[j] += b.vel[j] * dt;
+      }
+      for (let j = 1; j < arr.length; j += 3) b.vel[j] -= 3 * dt;
+      b.geo.attributes.position.needsUpdate = true;
+      b.mat.opacity = Math.max(0, 1 - b.life / b.max);
+      if (b.life >= b.max) {
+        scene.remove(b.pts); b.geo.dispose(); b.mat.dispose();
+        bursts.splice(i, 1);
+      }
+    }
+
+    renderer.render(scene, camera);
+  }
+  animate();
+})();
+</script>
+</body>
+</html>
